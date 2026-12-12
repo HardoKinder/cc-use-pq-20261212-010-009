@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { bytes, delivered, fromBuffers, standard } from "./laboratory.js";
+import { planSession } from "../src/publication/decision.js";
+import { checkReceipt, seal } from "../src/publication/receipt.js";
+import { prepareOrders } from "../src/publication/transport.js";
+
+const raw = delivered();
+const one = fromBuffers(raw, 1);
+const many = fromBuffers(raw, 32 * 1024);
+const eligible = one.catalogue.view(800);
+const first = planSession(eligible, "PRACTICE");
+assert.deepEqual(first, planSession(many.catalogue.view(800), "PRACTICE"));
+if (!first.found) throw new Error("practice is missing");
+assert.equal(first.unreserved, 2);
+assert.equal(first.samples[0].state, "ready");
+assert.equal(first.releases[0].state, "ready");
+const cert = await seal(eligible, one.reader, "PRACTICE", "ORDER-1", 800);
+assert.equal(cert.ok, true);
+if (!cert.ok) throw new Error("publication is unavailable");
+assert.equal((await checkReceipt(cert.receipt, date => many.catalogue.view(date), many.reader)).ok, true);
+const buffers = { ...raw, PROOF: raw.PROOF.subarray(0, -4) };
+const gap = fromBuffers(buffers, 2);
+const missing = planSession(gap.catalogue.view(800), "PRACTICE");
+if (!missing.found) throw new Error("query should still find independent documents");
+assert.equal(missing.samples[0].state, "ready");
+assert.equal(missing.releases.length, 0);
+assert.equal(gap.catalogue.view(800).diagnostics[0].reason, "source ended during a frame");
+const base = standard();
+const after = fromBuffers({ ...raw, EXTRA: bytes([{ ...base.review, id: "RETURN-2", at: 590, outcome: "return" }]) }, 7);
+const updated = planSession(after.catalogue.view(800), "PRACTICE");
+if (!updated.found) throw new Error("session is missing after adding observations");
+assert.equal(updated.releases[0].state, "held");
+const transport = await prepareOrders(eligible, one.reader, [{ session: "PRACTICE", order: "ORDER-1", audience: "CLASSROOM" }], 800, 2048);
+assert.equal(transport.decisions[0].status, "packed");
+assert.equal(transport.groups[0].pieces.length, cert.receipt.proof.length);
+console.log(JSON.stringify({ seats: first.unreserved, samples: first.samples.map(row => row.state),
+  sourceDiagnostic: gap.catalogue.view(800).diagnostics[0].reason, current: updated.releases[0].state, use: transport.consumed }));
